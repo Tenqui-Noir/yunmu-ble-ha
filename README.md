@@ -82,6 +82,19 @@ ruff check .
 python -m compileall -q custom_components tests
 ```
 
+### 版本与发行
+
+发行版本以 `custom_components/yunmu_ble/manifest.json` 中的 `version` 为准。准备发行时先更新此版本，并在本地运行上方完整检查。v0.1.5 包含不同电表的 XOR 请求密钥自动发现、响应密钥自动推导、密钥发现与请求编号同步修复，以及协议和协调器回归测试。感谢 PR #2 的贡献者 [@yxxbc](https://github.com/yxxbc)，也感谢 Issue #1 中分享实测数据的用户。
+
+版本提交已合并到 `main` 且检查通过后，创建与 manifest 版本完全一致的 `vX.Y.Z` Tag 并推送，例如：
+
+```bash
+git tag -a v0.1.5 -m "Yunmu BLE Meter v0.1.5"
+git push origin v0.1.5
+```
+
+`.github/workflows/release.yml` 的 GitHub Tag glob 先筛选 `v*.*.*` 候选，工作流随后严格校验 `vX.Y.Z` 格式，格式不符会失败且不会创建 Release。发行前会确认 Tag 指向 `main` 历史、Tag 版本与 manifest 完全一致，并重新运行完整 CI。任一校验或测试失败都会阻止创建 Release。修正代码并合并后，可删除尚未产生 Release 的失败 Tag，再在修正后的 `main` 提交上重建并推送该版本 Tag；已存在的 Release 不会被覆盖。通过后工作流使用 GitHub 自动生成的 Release Notes，并附上本次变更与致谢。工作流不生成额外压缩包，Release Tag 保留仓库原有的 `custom_components/yunmu_ble` 目录结构，可继续通过 HACS 安装。
+
 后续计划：真机验证 Bluetooth Proxy、完善断线及掉包行为测试、确认 Notify 校验算法；暂不支持写操作。
 
 ## English
@@ -93,3 +106,16 @@ Experimental, unofficial **read-only** Bluetooth Low Energy integration for Yunm
 Home Assistant Bluetooth and an active, connectable BLE adapter / ESPHome Bluetooth Proxy are required. Install `custom_components/yunmu_ble` into your HA configuration and restart. This code has offline protocol tests but **has not yet been hardware-tested through HA or an ESPHome proxy**.
 
 The request XOR key varies by meter. The integration tries the three observed keys (`0xD5`, `0xAA`, and `0x3E`) first, then probes the remaining byte values and caches a key after a structurally valid response with the matching `txMsgId`. Each probe advances the request ID, which cycles from `0x00` through `0xFF`. A failed read using a cached key clears it so a later read can rediscover the meter's key. The response XOR key is derived from the first response byte. These rules reflect observed packets and remain subject to real-device validation.
+
+### Versioning and releases
+
+The version in `custom_components/yunmu_ble/manifest.json` is authoritative. Update it for a release, run the complete checks above, and merge the change to `main`. Version 0.1.5 adds per-meter request XOR key discovery, response-key derivation, synchronized request IDs during discovery, and protocol/coordinator regression tests. Thanks to PR #2 contributor [@yxxbc](https://github.com/yxxbc) and the user who shared field data in Issue #1.
+
+Create and push a matching `vX.Y.Z` tag to start the release workflow. For example, after the `0.1.5` manifest change is on `main`:
+
+```bash
+git tag -a v0.1.5 -m "Yunmu BLE Meter v0.1.5"
+git push origin v0.1.5
+```
+
+GitHub's tag glob first selects `v*.*.*` candidates, then the workflow strictly validates the `vX.Y.Z` format. Invalid candidates fail without creating a Release. The workflow checks that the tag points to `main` history and exactly matches the manifest, then reruns the full CI suite. A version mismatch or failed check stops release creation. After fixing and merging the issue, delete a failed tag that has no Release and recreate it on the corrected `main` commit. Existing Releases are never overwritten. GitHub-generated Release Notes include the change summary and attribution. The workflow does not build an archive, so the existing HACS repository layout remains intact.
