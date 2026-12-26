@@ -18,9 +18,9 @@ from .protocol import (
 
 _LOGGER = logging.getLogger(__name__)
 
-# Short window used while probing obfuscation keys: a working meter answers in
-# well under one second, so a full 256-key sweep costs at most ~2 minutes.
-KEY_PROBE_TIMEOUT = 0.45
+# Bounded window used while probing unreported obfuscation keys. A full
+# fallback sweep takes about four minutes, plus connection and known-key waits.
+KEY_PROBE_TIMEOUT = 1.0
 
 # Keys reported in the field; tried before the full sweep.
 KNOWN_XOR_KEYS = (0xD5, 0xAA, 0x3E)
@@ -164,8 +164,25 @@ async def discover_meter_key(
         notify_started = True
 
         next_tx_msg_id = tx_msg_id
-        for index, xor_key in enumerate(order):
+        for index, xor_key in enumerate(KNOWN_XOR_KEYS):
             # Rotate the id: the meter ignores a txMsgId it has just seen.
+            mid = (tx_msg_id + index) & 0xFF
+            next_tx_msg_id = (mid + 1) & 0xFF
+            try:
+                # Give field-known keys the normal response window. A delayed
+                # Notify should not trigger a long sweep on a known unit.
+                reading = await session.read(mid, xor_key)
+            except (TimeoutError, YunmuBLEError):
+                continue
+            _LOGGER.debug(
+                "Discovered Yunmu obfuscation key 0x%02X after %d attempts",
+                xor_key,
+                index + 1,
+            )
+            return reading, xor_key
+
+        unknown_keys = [key for key in order if key not in KNOWN_XOR_KEYS]
+        for index, xor_key in enumerate(unknown_keys, start=len(KNOWN_XOR_KEYS)):
             mid = (tx_msg_id + index) & 0xFF
             next_tx_msg_id = (mid + 1) & 0xFF
             try:

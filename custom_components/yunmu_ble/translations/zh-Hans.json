@@ -4,14 +4,14 @@
     "step": {
       "user": {
         "title": "添加云木蓝牙电表",
-        "description": "填写电表的蓝牙 MAC 地址。本集成仅读取电量数据。",
+        "description": "填写电表的蓝牙 MAC 地址。本集成仅读取电量数据。已知设备通常很快就能完成初始化。若等待约 5 分钟仍未完成，且您具备 BLE 抓包能力，可自愿在项目议题区分享电表型号、响应 XOR 密钥和蓝牙 MAC 地址：https://github.com/Tenqui-Noir/yunmu-ble-ha/issues",
         "data": {
           "address": "蓝牙 MAC 地址"
         }
       },
       "confirm": {
         "title": "确认云木蓝牙电表",
-        "description": "要添加发现的电表吗？本实验性集成采用本地定时读取，偶尔可能与官方小程序抄表冲突。"
+        "description": "要添加发现的电表吗？本实验性集成采用本地定时读取，偶尔可能与官方小程序抄表冲突。已知设备通常很快就能完成初始化。若等待约 5 分钟仍未完成，且您具备 BLE 抓包能力，可自愿在项目议题区分享电表型号、响应 XOR 密钥和蓝牙 MAC 地址：https://github.com/Tenqui-Noir/yunmu-ble-ha/issues。"
       }
     },
     "error": {

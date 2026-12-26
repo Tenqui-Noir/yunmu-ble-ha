@@ -4,14 +4,14 @@
     "step": {
       "user": {
         "title": "Add Yunmu BLE meter",
-        "description": "Enter the Bluetooth MAC address of your meter. This integration only reads electricity data.",
+        "description": "Enter the Bluetooth MAC address of your meter. This integration only reads electricity data. Known models usually finish initialization quickly. If it is still initializing after about 5 minutes and you can capture BLE traffic, you may share the meter model, response XOR key, and Bluetooth MAC address in the project issue tracker: https://github.com/Tenqui-Noir/yunmu-ble-ha/issues",
         "data": {
           "address": "Bluetooth MAC address"
         }
       },
       "confirm": {
         "title": "Confirm Yunmu BLE meter",
-        "description": "Add the discovered meter? This experimental integration polls locally and may occasionally interfere with official meter reads."
+        "description": "Add the discovered meter? This experimental integration polls locally and may occasionally interfere with official meter reads. Known models usually finish initialization quickly. If it is still initializing after about 5 minutes and you can capture BLE traffic, you may share the meter model, response XOR key, and Bluetooth MAC address in the project issue tracker: https://github.com/Tenqui-Noir/yunmu-ble-ha/issues."
       }
     },
     "error": {
