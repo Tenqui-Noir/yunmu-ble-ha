@@ -91,7 +91,9 @@ def decode_read_response(
         raise ProtocolError(f"Expected {RESPONSE_SIZE} bytes, received {len(packet)}")
 
     if xor_key is None:
-        candidates = [key for key in (packet[0] ^ _RESPONSE_MAGIC, OBFUSCATION_KEY) if key is not None]
+        candidates = [
+            key for key in (packet[0] ^ _RESPONSE_MAGIC, OBFUSCATION_KEY) if key is not None
+        ]
     else:
         if not 0 <= xor_key <= 0xFF:
             raise ProtocolError("xor_key must be an unsigned 8-bit integer")

@@ -116,3 +116,47 @@ def test_timeout_does_not_retry_write_and_disconnects(monkeypatch):
         )
     assert sum(isinstance(x, tuple) and x[0] == "write" for x in client.events) == 1
     assert client.events[-2:] == ["stop_notify", "disconnect"]
+
+
+def test_discovery_uses_rotating_ids_and_returns_the_key_that_responded(monkeypatch):
+    client = FakeClient(send_notify=False)
+    transport = load_transport(monkeypatch, client)
+    attempts = []
+
+    async def fake_attempt(session, msg_id, xor_key):
+        attempts.append((msg_id, xor_key))
+        if xor_key == 0xAA:
+            return SimpleNamespace(tx_msg_id=msg_id)
+        raise TimeoutError
+
+    monkeypatch.setattr(transport._Session, "attempt", fake_attempt)
+    discovered, key = asyncio.run(
+        transport.discover_meter_key(SimpleNamespace(address="22:08:03:01:4C:54"), 0xFE)
+    )
+    assert discovered.tx_msg_id == 0xFF
+    assert key == 0xAA
+    assert attempts == [(0xFE, 0xD5), (0xFF, 0xAA)]
+    assert client.events == ["start_notify", "stop_notify", "disconnect"]
+
+
+def test_exhausted_discovery_reports_the_next_id_after_full_wrap(monkeypatch):
+    client = FakeClient(send_notify=False)
+    transport = load_transport(monkeypatch, client)
+    attempts = []
+
+    async def fake_attempt(session, msg_id, xor_key):
+        attempts.append((msg_id, xor_key))
+        raise TimeoutError
+
+    monkeypatch.setattr(transport._Session, "attempt", fake_attempt)
+    with pytest.raises(transport.KeyDiscoveryError) as raised:
+        asyncio.run(
+            transport.discover_meter_key(
+                SimpleNamespace(address="22:08:03:01:4C:54"), 0xFE
+            )
+        )
+    assert len(attempts) == 256
+    assert [msg_id for msg_id, _ in attempts[:3]] == [0xFE, 0xFF, 0]
+    assert attempts[-1][0] == 0xFD
+    assert raised.value.next_tx_msg_id == 0xFE
+    assert client.events[-2:] == ["stop_notify", "disconnect"]

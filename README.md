@@ -14,7 +14,7 @@
 - 剩余电量 `kWh`、累计用电量 `kWh`、上次成功抄表时间三个传感器，以及设备页面中的 **立即抄表** 按钮（手动读取至少间隔 5 秒）；累计电量采用 `total_increasing`，便于能源统计。
 - 通过 HA Bluetooth Manager 解析连接路径，可尝试走具有**主动连接功能**的 ESPHome Bluetooth Proxy。
 - 一次连接只发送一个已验证的读取命令；每次结束主动断开。
-- 轮换已在实测中成功的 `txMsgId=0/1`，即使超时也继续切换下一个编号，避免无限重复同一请求。
+- `txMsgId` 从 `0x00` 递增到 `0xFF` 后回绕；密钥探测的每次请求也消耗一个编号，避免重复使用同一请求编号。
 - 默认每 **10 分钟**自动抄表一次，可设 5～120 分钟。可在设备页面的 **配置 → 自动抄表间隔** 直接修改，或在 **设置 → 设备与服务 → Yunmu BLE Meter → 配置** 中修改，保存后自动重载生效。点击设备中的 **立即抄表** 可手动读取一次；抄表进行中或 5 秒内重复点击会拒绝执行。读取失败不会触发高速重试。
 - 抄表失败后保留最近一次成功读取的传感器数值（从未成功读取过时仍显示不可用）；连续 **3 次**实际抄表失败时，在 HA 通知中心创建**一条**通知，之后不重复提醒，直到成功一次才重新计数。**上次成功抄表时间**仅在成功时更新；通知不会推送到手机。
 - **低电量提醒阈值**：设备页面的配置数字实体可设置剩余电量阈值（0～1000 kWh，默认 **10 kWh**；设置为 **0** 关闭提醒），也可通过集成的 **配置** 页面修改。成功抄表时剩余电量 ≤ 阈值，HA 通知中心提示一次；持续低电量期间不重复提醒，只有重新抄到高于阈值的数值后才会允许下一次提醒。不会因抄表失败或保留的旧数据发送低电量提醒，也不发送手机推送。
@@ -65,12 +65,12 @@ https://github.com/Tenqui-Noir/yunmu-ble-ha
 - Write Without Response：`49535343-8841-43f4-a8d4-ecbe34729bb3`
 - Notify：`49535343-1e4d-4bd9-ba61-23c647249616`
 - 读请求 ID 0：`D4D5D5C4DD`；ID 1：`D4D4D5C7DC`
-- Notify：20 字节，每字节 XOR `0x91`，返回值的第二字节回显请求 ID；偏移 7～10、11～14 两个 32 位大端字段分别代表剩余、累计电量（除以 100 得 kWh）。
+- Notify：20 字节，响应 XOR 密钥由首字节与 `0x01` 异或推导；返回值的第二字节回显请求 ID；偏移 7～10、11～14 两个 32 位大端字段分别代表剩余、累计电量（除以 100 得 kWh）。
 - **充值后协议修正（2026-10-22）：** 此前误把解码后偏移 3～4 固定为 `61 00`，充值一次后实际收到 `62 00`，当时管理系统有 98 条充值记录（`0x62=98`）。因此这两个字节不再参与固定头校验；按**疑似小端 16 位累计充值计数**解析并仅记入 DEBUG 日志，不暴露为传感器。该含义和溢出规则仍未证实，`0xFF → 0x0100` 仅做离线结构测试，不代表经过真实电表验证。
 - 响应末尾完整性/校验字段**尚未破解**：现有实现只检查结构、匹配编号和数值范围，**不能当作已完成 CRC 验证**。
-- **混淆密钥按台不同（2026-11-23）：** 读表帧的异或密钥并非固定 `0xD5`。现场已确认三种：`0xD5`、`0xAA`、`0x3E`，对应回包密钥分别为 `0x91`、`0xD7`、`0x05`。帧本身是自描述的——**第 3 个字节等于密钥本身**，第 1 个字节等于 `0x01 ^ 密钥`——因此可以从 `0x00` 到 `0xFF` 逐个尝试，收到第一条 Notify 即命中。本集成现在会先试已知密钥，未命中再整体扫描，并缓存结果。
+- **混淆密钥按台不同（2026-11-23）：** 读表帧的异或密钥并非固定 `0xD5`。现场已确认三种：`0xD5`、`0xAA`、`0x3E`，对应回包密钥分别为 `0x91`、`0xD7`、`0x05`。帧本身是自描述的——**第 3 个字节等于密钥本身**，第 1 个字节等于 `0x01 ^ 密钥`——因此可以从 `0x00` 到 `0xFF` 逐个尝试，收到与当前请求编号匹配且结构有效的 Notify 即命中。本集成先试已知密钥，未命中再扫描其余密钥，并缓存成功结果；缓存密钥读取失败时会清除缓存并在后续读取中重新发现。
 - **响应密钥无需配置：** 回包第一个字节异或 `0x01` 即为响应密钥（`0x90→0x91`、`0xD6→0xD7`、`0x04→0x05`），解码后首字节必定是 `0x01`，可据此自校验。
-- **同一 txMsgId 会被丢弃：** 连续两次使用同一个编号，第二次不会收到回包。编号应从 `0x00` 递增到 `0xFF` 再回绕，而不是只在 0/1 之间轮换。
+- **同一 txMsgId 会被丢弃：** 连续两次使用同一个编号，第二次不会收到回包。编号应从 `0x00` 递增到 `0xFF` 再回绕，而不是只在 0/1 之间轮换。密钥发现的每次探测也使用下一个编号，成功或完整扫描结束后从实际消耗的编号继续。
 - 数值范围与帧格式仅针对已观测到的 YM-M4-BE 样本；切勿将推导的五字节格式用于其他未知电表操作。
 
 ### 开发与测试
@@ -91,3 +91,5 @@ Experimental, unofficial **read-only** Bluetooth Low Energy integration for Yunm
 **Important:** The observed `txMsgId` counter may be subject to duplicate filtering. In one experiment, the official mini-program timed out after a local read intentionally used the expected next ID; cancelling and re-reading restored operation. The root cause and collision frequency are unproven. Disable this integration before payment, recharge, or other important official meter operations. The response's trailing integrity bytes have not yet been decoded, and no complete checksum verification is implemented.
 
 Home Assistant Bluetooth and an active, connectable BLE adapter / ESPHome Bluetooth Proxy are required. Install `custom_components/yunmu_ble` into your HA configuration and restart. This code has offline protocol tests but **has not yet been hardware-tested through HA or an ESPHome proxy**.
+
+The request XOR key varies by meter. The integration tries the three observed keys (`0xD5`, `0xAA`, and `0x3E`) first, then probes the remaining byte values and caches a key after a structurally valid response with the matching `txMsgId`. Each probe advances the request ID, which cycles from `0x00` through `0xFF`. A failed read using a cached key clears it so a later read can rediscover the meter's key. The response XOR key is derived from the first response byte. These rules reflect observed packets and remain subject to real-device validation.

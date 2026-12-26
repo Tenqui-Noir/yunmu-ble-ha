@@ -80,7 +80,15 @@ def load_manual_modules(monkeypatch):
     load_file("protocol")
     transport_stub = ModuleType(f"{package_name}.transport")
     transport_stub.YunmuBLEError = type("YunmuBLEError", (Exception,), {})
+
+    class KeyDiscoveryError(transport_stub.YunmuBLEError):
+        def __init__(self, message, next_tx_msg_id):
+            super().__init__(message)
+            self.next_tx_msg_id = next_tx_msg_id
+
+    transport_stub.KeyDiscoveryError = KeyDiscoveryError
     transport_stub.read_meter = lambda *args: None
+    transport_stub.discover_meter_key = lambda *args: None
     monkeypatch.setitem(sys.modules, transport_stub.__name__, transport_stub)
     coordinator = load_file("coordinator")
     button = load_file("button")
@@ -179,6 +187,7 @@ def make_polling_coordinator(coordinator_class):
     coordinator.last_success = "last successful time"
     coordinator._last_successful_id = None
     coordinator._next_tx_msg_id = 0
+    coordinator._xor_key = 0xD5
     coordinator._consecutive_failures = 0
     coordinator._failure_notification_sent = False
     coordinator._low_energy_threshold = 10
@@ -245,12 +254,20 @@ def test_success_resets_failure_counter_for_a_new_notification(monkeypatch):
         lambda *args, **kwargs: alerts.append(kwargs),
     )
 
-    async def fake_read_meter(device, msg_id):
+    async def fake_read_meter(device, msg_id, xor_key):
         if state["should_fail"]:
             raise coordinator_module.YunmuBLEError("BLE timeout")
         return SimpleNamespace(remaining_kwh=138.9, total_kwh=7163.1)
 
+    async def fake_discover_meter_key(device, msg_id):
+        if state["should_fail"]:
+            raise coordinator_module.YunmuBLEError("BLE timeout")
+        return SimpleNamespace(
+            tx_msg_id=msg_id, remaining_kwh=138.9, total_kwh=7163.1
+        ), 0xD5
+
     monkeypatch.setattr(coordinator_module, "read_meter", fake_read_meter)
+    monkeypatch.setattr(coordinator_module, "discover_meter_key", fake_discover_meter_key)
 
     async def check():
         for _ in range(3):
@@ -293,7 +310,7 @@ def test_low_energy_alert_once_until_a_reading_recovers(monkeypatch):
         lambda *args, **kwargs: notifications.append((args, kwargs)),
     )
 
-    async def read(device, msg_id):
+    async def read(device, msg_id, xor_key):
         return SimpleNamespace(remaining_kwh=energy["remaining"], total_kwh=7163.0)
 
     monkeypatch.setattr(coordinator_module, "read_meter", read)
@@ -339,7 +356,7 @@ def test_low_energy_alert_disabled_and_never_triggered_by_failure(monkeypatch):
         lambda *args, **kwargs: notifications.append(kwargs),
     )
 
-    async def read(device, msg_id):
+    async def read(device, msg_id, xor_key):
         return SimpleNamespace(remaining_kwh=0.0, total_kwh=7163.0)
 
     monkeypatch.setattr(coordinator_module, "read_meter", read)
@@ -383,7 +400,7 @@ def test_spent_money_follows_total_usage_not_remaining_energy(monkeypatch):
         raising=False,
     )
 
-    async def read_meter(device, msg_id):
+    async def read_meter(device, msg_id, xor_key):
         return SimpleNamespace(
             total_kwh=original["total"], remaining_kwh=original["remaining"]
         )
@@ -404,3 +421,133 @@ def test_spent_money_follows_total_usage_not_remaining_energy(monkeypatch):
         assert coordinator.cost_ledger.value == pytest.approx(previous + 1.4)
 
     asyncio.run(check())
+
+
+def test_first_read_discovers_key_and_later_reads_use_cache(monkeypatch):
+    module, _, _ = load_manual_modules(monkeypatch)
+    coordinator = make_polling_coordinator(module.YunmuCoordinator)
+    coordinator._xor_key = None
+    device = SimpleNamespace(address=coordinator.address)
+    monkeypatch.setattr(
+        module.bluetooth,
+        "async_ble_device_from_address",
+        lambda *args, **kwargs: device,
+        raising=False,
+    )
+    discovery_calls = []
+    read_calls = []
+
+    async def discover(found_device, msg_id):
+        discovery_calls.append((found_device, msg_id))
+        return SimpleNamespace(
+            tx_msg_id=msg_id, remaining_kwh=100.0, total_kwh=7000.0
+        ), 0xAA
+
+    async def read(found_device, msg_id, xor_key):
+        read_calls.append((found_device, msg_id, xor_key))
+        return SimpleNamespace(
+            tx_msg_id=msg_id, remaining_kwh=99.0, total_kwh=7001.0
+        )
+
+    monkeypatch.setattr(module, "discover_meter_key", discover)
+    monkeypatch.setattr(module, "read_meter", read)
+
+    async def check():
+        await coordinator._async_update_data()
+        await coordinator._async_update_data()
+
+    asyncio.run(check())
+    assert discovery_calls == [(device, 0)]
+    assert read_calls == [(device, 1, 0xAA)]
+    assert coordinator._xor_key == 0xAA
+    assert coordinator._last_successful_id == 1
+
+
+def test_key_discovery_failure_preserves_next_id_and_is_reported(monkeypatch):
+    module, _, _ = load_manual_modules(monkeypatch)
+    coordinator = make_polling_coordinator(module.YunmuCoordinator)
+    coordinator._xor_key = None
+    monkeypatch.setattr(
+        module.bluetooth,
+        "async_ble_device_from_address",
+        lambda *args, **kwargs: SimpleNamespace(address=coordinator.address),
+        raising=False,
+    )
+    discovery_error = module.KeyDiscoveryError(
+        "Meter did not answer any obfuscation key", 19
+    )
+
+    async def discover(device, msg_id):
+        raise discovery_error
+
+    monkeypatch.setattr(module, "discover_meter_key", discover)
+
+    with pytest.raises(module.UpdateFailed, match="did not answer"):
+        asyncio.run(coordinator._async_update_data())
+    assert coordinator._xor_key is None
+    assert coordinator._next_tx_msg_id == 19
+    assert coordinator._consecutive_failures == 1
+    assert not coordinator._read_in_progress
+
+
+def test_lost_cached_key_invalidates_cache_and_next_read_rediscovers(monkeypatch):
+    module, _, _ = load_manual_modules(monkeypatch)
+    coordinator = make_polling_coordinator(module.YunmuCoordinator)
+    monkeypatch.setattr(
+        module.bluetooth,
+        "async_ble_device_from_address",
+        lambda *args, **kwargs: SimpleNamespace(address=coordinator.address),
+        raising=False,
+    )
+    read_ids = []
+    discovery_ids = []
+
+    async def read(device, msg_id, xor_key):
+        read_ids.append((msg_id, xor_key))
+        raise module.YunmuBLEError("No matching Notify")
+
+    async def discover(device, msg_id):
+        discovery_ids.append(msg_id)
+        return SimpleNamespace(
+            tx_msg_id=msg_id, remaining_kwh=100.0, total_kwh=7000.0
+        ), 0x3E
+
+    monkeypatch.setattr(module, "read_meter", read)
+    monkeypatch.setattr(module, "discover_meter_key", discover)
+
+    async def check():
+        with pytest.raises(module.UpdateFailed, match="No matching Notify"):
+            await coordinator._async_update_data()
+        assert coordinator._xor_key is None
+        await coordinator._async_update_data()
+
+    asyncio.run(check())
+    assert read_ids == [(0, 0xD5)]
+    assert discovery_ids == [1]
+    assert coordinator._xor_key == 0x3E
+    assert coordinator._next_tx_msg_id == 2
+
+
+def test_request_id_wraps_after_255_for_cached_fixed_key(monkeypatch):
+    module, _, _ = load_manual_modules(monkeypatch)
+    coordinator = make_polling_coordinator(module.YunmuCoordinator)
+    coordinator._next_tx_msg_id = 0xFF
+    message_ids = []
+    monkeypatch.setattr(
+        module.bluetooth,
+        "async_ble_device_from_address",
+        lambda *args, **kwargs: SimpleNamespace(address=coordinator.address),
+        raising=False,
+    )
+
+    async def read(device, msg_id, xor_key):
+        message_ids.append((msg_id, xor_key))
+        return SimpleNamespace(
+            tx_msg_id=msg_id, remaining_kwh=100.0, total_kwh=7000.0
+        )
+
+    monkeypatch.setattr(module, "read_meter", read)
+    asyncio.run(coordinator._async_update_data())
+    asyncio.run(coordinator._async_update_data())
+    assert message_ids == [(0xFF, 0xD5), (0, 0xD5)]
+    assert coordinator._next_tx_msg_id == 1

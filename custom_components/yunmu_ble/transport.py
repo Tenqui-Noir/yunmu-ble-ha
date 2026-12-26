@@ -30,6 +30,14 @@ class YunmuBLEError(Exception):
     """A meter reading could not be obtained."""
 
 
+class KeyDiscoveryError(YunmuBLEError):
+    """Key discovery exhausted its probe IDs and reports the next usable ID."""
+
+    def __init__(self, message: str, next_tx_msg_id: int) -> None:
+        super().__init__(message)
+        self.next_tx_msg_id = next_tx_msg_id
+
+
 class _Session:
     """One BLE connection, reused for several attempts."""
 
@@ -155,9 +163,11 @@ async def discover_meter_key(
         await client.start_notify(NOTIFY_UUID, session._on_notification)
         notify_started = True
 
+        next_tx_msg_id = tx_msg_id
         for index, xor_key in enumerate(order):
             # Rotate the id: the meter ignores a txMsgId it has just seen.
             mid = (tx_msg_id + index) & 0xFF
+            next_tx_msg_id = (mid + 1) & 0xFF
             try:
                 reading = await session.attempt(mid, xor_key)
             except (TimeoutError, YunmuBLEError):
@@ -169,7 +179,9 @@ async def discover_meter_key(
             )
             return reading, xor_key
 
-        raise YunmuBLEError("Meter did not answer any obfuscation key (0x00-0xFF)")
+        raise KeyDiscoveryError(
+            "Meter did not answer any obfuscation key (0x00-0xFF)", next_tx_msg_id
+        )
     finally:
         if client is not None:
             if notify_started and client.is_connected:

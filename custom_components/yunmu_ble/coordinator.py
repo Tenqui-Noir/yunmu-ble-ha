@@ -25,7 +25,7 @@ from .const import (
 )
 from .cost import ConsumptionCostLedger
 from .protocol import MeterReading
-from .transport import YunmuBLEError, discover_meter_key, read_meter
+from .transport import KeyDiscoveryError, YunmuBLEError, discover_meter_key, read_meter
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -163,8 +163,14 @@ class YunmuCoordinator(DataUpdateCoordinator[MeterReading]):
             try:
                 if self._xor_key is None:
                     reading, self._xor_key = await discover_meter_key(device, msg_id)
+                    # Discovery may consume several IDs while probing keys.
+                    self._next_tx_msg_id = (reading.tx_msg_id + 1) & 0xFF
                 else:
                     reading = await read_meter(device, msg_id, self._xor_key)
+            except KeyDiscoveryError as err:
+                self._next_tx_msg_id = err.next_tx_msg_id
+                self._xor_key = None
+                raise UpdateFailed(f"Meter read failed: {err}") from err
             except (YunmuBLEError, BleakError, TimeoutError, OSError) as err:
                 # A changed/unknown key and a lost packet look the same; drop
                 # the cached key so the next poll rediscovers it.
